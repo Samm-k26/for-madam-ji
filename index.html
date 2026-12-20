@@ -1,0 +1,1221 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#050008" />
+  <title>A Love Letter For You</title>
+  <meta property="og:title" content="A Love Letter For You" />
+  <meta property="og:description" content="Open this neon ASCII love letter animation." />
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #000000;
+      color: #f6b3ff;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      -webkit-tap-highlight-color: transparent;
+      user-select: none;
+    }
+
+    body {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      position: relative;
+      background: radial-gradient(circle at 50% 48%, #120019 0%, #050008 55%, #000000 100%);
+    }
+
+    .stage {
+      width: min(96vw, 92vh, 720px);
+      height: min(96vw, 92vh, 720px);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      position: relative;
+    }
+
+    canvas#view {
+      width: 100%;
+      height: 100%;
+      display: block;
+      border-radius: 12px;
+      cursor: pointer;
+    }
+
+    .controls {
+      position: fixed;
+      bottom: max(14px, env(safe-area-inset-bottom));
+      left: 50%;
+      transform: translateX(-50%);
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      opacity: 0.42;
+      transition: opacity 0.25s ease;
+      z-index: 10;
+    }
+
+    .controls:hover,
+    .controls:focus-within {
+      opacity: 0.95;
+    }
+
+    .btn {
+      background: rgba(28, 4, 38, 0.72);
+      border: 1px solid rgba(255, 110, 232, 0.38);
+      color: #ffb8f7;
+      font: 500 12px/1 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      padding: 8px 14px;
+      border-radius: 999px;
+      cursor: pointer;
+      backdrop-filter: blur(6px);
+      -webkit-backdrop-filter: blur(6px);
+      transition: border-color 0.2s ease, background 0.2s ease, transform 0.15s ease;
+    }
+
+    .btn:hover {
+      background: rgba(74, 10, 96, 0.85);
+      border-color: rgba(255, 150, 244, 0.85);
+    }
+
+    .btn:active {
+      transform: scale(0.96);
+    }
+  </style>
+</head>
+<body>
+  <div class="stage">
+    <canvas id="view" width="720" height="720" aria-label="Neon ASCII Love Letter Animation"></canvas>
+  </div>
+
+  <div class="controls" aria-label="Playback controls">
+    <button id="replayBtn" class="btn" type="button">Replay</button>
+    <button id="pauseBtn" class="btn" type="button">Pause</button>
+  </div>
+
+  <script>
+    (() => {
+      "use strict";
+
+      // ---------------------------------------------------------------------
+      // Configuration
+      // ---------------------------------------------------------------------
+      const WIDTH = 720;
+      const HEIGHT = 720;
+      const LOOP_DURATION = 22.0;
+
+      // Exact 120 x 90 monospace ASCII grid of 6 x 8 px cells
+      const CELL_W = 6;
+      const CELL_H = 8;
+      const COLS = WIDTH / CELL_W;
+      const ROWS = HEIGHT / CELL_H;
+      const ASCII_CHARS = ".:-=+*#%@01";
+
+      // Exact phase boundaries (seconds)
+      const PHASE1_END = 3.4;     // Envelope Arrival (0.0s - 3.4s)
+      const PHASE2_END = 4.6;     // Flap Opening (3.4s - 4.6s)
+      const PHASE3_START = 4.6;   // Letters Flight (4.6s - 8.2s)
+      const PHASE4_START = 4.8;   // Heart Burst & Glowing Frame (4.8s - 20.5s)
+      const PHASE5_START = 20.5;  // Fade Out (20.5s - 22.0s)
+
+      // Envelope geometry
+      const ENV_W = 290;
+      const ENV_H = 186;
+      const ENV_CX = WIDTH * 0.5;
+      const ENV_START_Y = HEIGHT + 130;
+      const ENV_HERO_Y = 380;
+      const ENV_OPEN_Y = 596;
+      const ENV_OPEN_SCALE = 0.50;
+
+      // Parametric heart frame geometry
+      const HEART_CX = WIDTH * 0.5;
+      const HEART_CY = 218;
+      const HEART_SCALE = 12.8;
+      const NUM_BEAD_HEARTS = 44;
+      const NUM_BURST_HEARTS = 45;
+      const NUM_AMBIENT_SPARKLES = 64;
+      const NUM_FRAME_SPARKLES = 24;
+
+      // Two-row centered typography inside heart frame
+      const ROW_TOP_TEXT = "I LOVE";
+      const ROW_BOT_TEXT = "YOU";
+      const ROW_TOP_Y = 228;
+      const ROW_BOT_Y = 294;
+      const LETTER_FONT = "900 52px 'Arial Black', 'Segoe UI', 'Trebuchet MS', sans-serif";
+      const LETTER_TRACKING = 7;
+      const SPACE_ADVANCE = 20;
+
+      // ---------------------------------------------------------------------
+      // Deterministic PRNG (so every replay/loop looks balanced)
+      // ---------------------------------------------------------------------
+      function mulberry32(seed) {
+        let a = seed >>> 0;
+        return () => {
+          a |= 0;
+          a = (a + 0x6D2B79F5) | 0;
+          let t = Math.imul(a ^ (a >>> 15), 1 | a);
+          t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+          return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+        };
+      }
+
+      const rand = mulberry32(20260214);
+      const randRange = (lo, hi) => lo + (hi - lo) * rand();
+
+      // ---------------------------------------------------------------------
+      // Math & Easing Helpers
+      // ---------------------------------------------------------------------
+      const clamp = (x, lo = 0, hi = 1) => (x < lo ? lo : x > hi ? hi : x);
+      const lerp = (a, b, t) => a + (b - a) * t;
+
+      function smoothstep(t) {
+        const u = clamp(t);
+        return u * u * (3 - 2 * u);
+      }
+
+      function easeOutCubic(t) {
+        const inv = 1 - clamp(t);
+        return 1 - inv * inv * inv;
+      }
+
+      function easeInOutCubic(t) {
+        const u = clamp(t);
+        return u < 0.5 ? 4 * u * u * u : 1 - Math.pow(-2 * u + 2, 3) * 0.5;
+      }
+
+      function easeOutBack(t, overshoot = 1.55) {
+        const u = clamp(t) - 1;
+        return 1 + (overshoot + 1) * u * u * u + overshoot * u * u;
+      }
+
+      function easeOutElasticFlap(t) {
+        const u = clamp(t);
+        if (u === 0 || u === 1) return u;
+        return easeOutBack(smoothstep(u), 1.55);
+      }
+
+      function quadBezier(p0x, p0y, p1x, p1y, p2x, p2y, t) {
+        const inv = 1 - t;
+        const a = inv * inv;
+        const b = 2 * inv * t;
+        const c = t * t;
+        return [a * p0x + b * p1x + c * p2x, a * p0y + b * p1y + c * p2y];
+      }
+
+      function heartbeatPulse(t, period = 1.4) {
+        const p = (t % period) / period;
+        const lub = Math.exp(-Math.pow((p - 0.12) / 0.065, 2));
+        const dub = 0.62 * Math.exp(-Math.pow((p - 0.28) / 0.075, 2));
+        return Math.min(1, lub + dub);
+      }
+
+      function rgbStr(r, g, b, a = 1) {
+        const cr = Math.round(clamp(r, 0, 255));
+        const cg = Math.round(clamp(g, 0, 255));
+        const cb = Math.round(clamp(b, 0, 255));
+        return a >= 0.999 ? `rgb(${cr},${cg},${cb})` : `rgba(${cr},${cg},${cb},${clamp(a).toFixed(3)})`;
+      }
+
+      function lerpRgb(c0, c1, t) {
+        const u = clamp(t);
+        return [
+          c0[0] + (c1[0] - c0[0]) * u,
+          c0[1] + (c1[1] - c0[1]) * u,
+          c0[2] + (c1[2] - c0[2]) * u,
+        ];
+      }
+
+      // ---------------------------------------------------------------------
+      // Parametric Heart Geometry (arc-length uniform resampling)
+      // ---------------------------------------------------------------------
+      function heartPoint(theta) {
+        const s = Math.sin(theta);
+        return [
+          16 * s * s * s,
+          -(13 * Math.cos(theta) - 5 * Math.cos(2 * theta) - 2 * Math.cos(3 * theta) - Math.cos(4 * theta)),
+        ];
+      }
+
+      function sampleHeartArcLength(numPoints, startTheta = Math.PI) {
+        const dense = 1024;
+        const pts = new Array(dense + 1);
+        const cum = new Float64Array(dense + 1);
+        for (let i = 0; i <= dense; i++) {
+          const th = startTheta + (2 * Math.PI * i) / dense;
+          const p = heartPoint(th);
+          pts[i] = p;
+          if (i > 0) {
+            cum[i] = cum[i - 1] + Math.hypot(p[0] - pts[i - 1][0], p[1] - pts[i - 1][1]);
+          }
+        }
+        const total = cum[dense];
+        const out = new Array(numPoints);
+        let j = 0;
+        for (let i = 0; i < numPoints; i++) {
+          const target = (total * i) / numPoints;
+          while (j < dense - 1 && cum[j + 1] < target) j++;
+          const span = Math.max(1e-9, cum[j + 1] - cum[j]);
+          const f = (target - cum[j]) / span;
+          out[i] = [
+            lerp(pts[j][0], pts[j + 1][0], f),
+            lerp(pts[j][1], pts[j + 1][1], f),
+          ];
+        }
+        return out;
+      }
+
+      const unitHeart = sampleHeartArcLength(32, 0).map(([x, y]) => [x / 16, (y - 2.5) / 16]);
+      const ribbonPts = sampleHeartArcLength(220, Math.PI).map(([x, y]) => [
+        HEART_CX + x * HEART_SCALE,
+        HEART_CY + y * HEART_SCALE,
+      ]);
+
+      function drawHeart(ctx, cx, cy, radius, angle, fillStyle, strokeStyle = null, lineWidth = 1) {
+        if (radius < 1.2) return;
+        ctx.save();
+        ctx.translate(cx, cy);
+        if (angle !== 0) ctx.rotate(angle);
+        ctx.beginPath();
+        for (let i = 0; i < unitHeart.length; i++) {
+          const px = unitHeart[i][0] * radius;
+          const py = unitHeart[i][1] * radius;
+          if (i === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        }
+        ctx.closePath();
+        ctx.fillStyle = fillStyle;
+        ctx.fill();
+        if (strokeStyle) {
+          ctx.lineWidth = lineWidth;
+          ctx.strokeStyle = strokeStyle;
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+
+      // ---------------------------------------------------------------------
+      // Offscreen Buffers & Pre-rendered ASCII Glyph Mask Bank
+      // ---------------------------------------------------------------------
+      const viewCanvas = document.getElementById("view");
+      const viewCtx = viewCanvas.getContext("2d", { alpha: false });
+
+      const sceneCanvas = document.createElement("canvas");
+      sceneCanvas.width = WIDTH;
+      sceneCanvas.height = HEIGHT;
+      const sceneCtx = sceneCanvas.getContext("2d");
+
+      const sampleCanvas = document.createElement("canvas");
+      sampleCanvas.width = COLS;
+      sampleCanvas.height = ROWS;
+      const sampleCtx = sampleCanvas.getContext("2d", { willReadFrequently: true });
+
+      const asciiCanvas = document.createElement("canvas");
+      asciiCanvas.width = WIDTH;
+      asciiCanvas.height = HEIGHT;
+      const asciiCtx = asciiCanvas.getContext("2d");
+      const asciiImg = asciiCtx.createImageData(WIDTH, HEIGHT);
+      const asciiData = asciiImg.data;
+      const asciiData32 = new Uint32Array(asciiData.buffer);
+
+      // Multi-scale bloom canvases (hardware-accelerated across all mobile browsers)
+      const bloomTight = document.createElement("canvas");
+      bloomTight.width = 360;
+      bloomTight.height = 360;
+      const bloomTightCtx = bloomTight.getContext("2d");
+
+      const bloomMid = document.createElement("canvas");
+      bloomMid.width = 180;
+      bloomMid.height = 180;
+      const bloomMidCtx = bloomMid.getContext("2d");
+
+      const bloomWide = document.createElement("canvas");
+      bloomWide.width = 90;
+      bloomWide.height = 90;
+      const bloomWideCtx = bloomWide.getContext("2d");
+
+      function buildAsciiGlyphBank() {
+        const ss = 4;
+        const hiW = CELL_W * ss;
+        const hiH = CELL_H * ss;
+        const hi = document.createElement("canvas");
+        hi.width = hiW;
+        hi.height = hiH;
+        const hiCtx = hi.getContext("2d", { willReadFrequently: true });
+
+        const lo = document.createElement("canvas");
+        lo.width = CELL_W;
+        lo.height = CELL_H;
+        const loCtx = lo.getContext("2d", { willReadFrequently: true });
+
+        const bank = [];
+        for (let i = 0; i < ASCII_CHARS.length; i++) {
+          const ch = ASCII_CHARS[i];
+          hiCtx.clearRect(0, 0, hiW, hiH);
+          hiCtx.fillStyle = "#ffffff";
+          hiCtx.textAlign = "center";
+          hiCtx.textBaseline = "middle";
+          const weight = i < 3 ? 600 : i < 7 ? 700 : 900;
+          const size = ch === "." ? 28 : 26;
+          hiCtx.font = `${weight} ${size}px ui-monospace, Menlo, Consolas, monospace`;
+          const yOff = ch === "." ? hiH * 0.60 : hiH * 0.52;
+          hiCtx.fillText(ch, hiW * 0.5, yOff);
+
+          loCtx.clearRect(0, 0, CELL_W, CELL_H);
+          loCtx.imageSmoothingEnabled = true;
+          loCtx.drawImage(hi, 0, 0, CELL_W, CELL_H);
+          const px = loCtx.getImageData(0, 0, CELL_W, CELL_H).data;
+
+          const mask = new Float32Array(CELL_W * CELL_H);
+          let peak = 0;
+          for (let k = 0; k < mask.length; k++) {
+            const v = px[k * 4 + 3] / 255;
+            mask[k] = v;
+            if (v > peak) peak = v;
+          }
+          if (peak > 1e-4) {
+            const inv = 1 / peak;
+            for (let k = 0; k < mask.length; k++) {
+              mask[k] = clamp(mask[k] * inv * 1.12, 0, 1);
+            }
+          }
+          bank.push(mask);
+        }
+        return bank;
+      }
+
+      function buildOverlayCanvas() {
+        const c = document.createElement("canvas");
+        c.width = WIDTH;
+        c.height = HEIGHT;
+        const ctx = c.getContext("2d");
+
+        // Subtle CRT scanlines
+        ctx.fillStyle = "rgba(0,0,0,0.08)";
+        for (let y = 1; y < HEIGHT; y += 2) {
+          ctx.fillRect(0, y, WIDTH, 1);
+        }
+
+        // Gentle radial dark vignette
+        const grad = ctx.createRadialGradient(
+          WIDTH * 0.5, HEIGHT * 0.5, WIDTH * 0.25,
+          WIDTH * 0.5, HEIGHT * 0.5, WIDTH * 0.68
+        );
+        grad.addColorStop(0, "rgba(0,0,0,0)");
+        grad.addColorStop(1, "rgba(0,0,0,0.42)");
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, WIDTH, HEIGHT);
+        return c;
+      }
+
+      const glyphBank = buildAsciiGlyphBank();
+      const overlayCanvas = buildOverlayCanvas();
+
+      // ---------------------------------------------------------------------
+      // Scene Entities
+      // ---------------------------------------------------------------------
+      function createLetters() {
+        sceneCtx.font = LETTER_FONT;
+        const rows = [
+          [ROW_TOP_TEXT, ROW_TOP_Y],
+          [ROW_BOT_TEXT, ROW_BOT_Y],
+        ];
+        const raw = [];
+        for (const [text, cy] of rows) {
+          const widths = [];
+          let totalW = 0;
+          for (let i = 0; i < text.length; i++) {
+            const ch = text[i];
+            const w = ch === " " ? SPACE_ADVANCE : sceneCtx.measureText(ch).width;
+            widths.push(w);
+            totalW += w;
+          }
+          totalW += LETTER_TRACKING * Math.max(0, text.length - 1);
+          let cursor = WIDTH * 0.5 - totalW * 0.5;
+          for (let i = 0; i < text.length; i++) {
+            const ch = text[i];
+            const w = widths[i];
+            if (ch !== " ") raw.push({ ch, tx: cursor + w * 0.5, ty: cy });
+            cursor += w + LETTER_TRACKING;
+          }
+        }
+
+        const swings = [-165, 148, -126, 152, -138, 128, -150, 140];
+        const mouthJit = [-14, 11, -7, 13, -10, 9, -12, 11];
+        return raw.map((item, i) => ({
+          ch: item.ch,
+          index: i,
+          tx: item.tx,
+          ty: item.ty,
+          launchTime: PHASE3_START + i * 0.28,
+          flightDur: 1.15,
+          ctrlX: ENV_CX + (item.tx - ENV_CX) * 0.55 + swings[i] * 0.58,
+          ctrlY: lerp(ENV_OPEN_Y - 82, item.ty, 0.56) - (i < 5 ? 30 : 20),
+          wobAmpX: i % 2 === 0 ? 15 : -15,
+          wobAmpRot: i % 2 === 0 ? 0.30 : -0.30,
+          wobFreq: 2.6,
+          mouthJitX: mouthJit[i],
+        }));
+      }
+
+      function createBeads() {
+        const pts = sampleHeartArcLength(NUM_BEAD_HEARTS, Math.PI);
+        const palette = [
+          [255, 58, 196],
+          [238, 72, 248],
+          [255, 48, 168],
+        ];
+        return pts.map(([hx, hy], i) => {
+          const tx = HEART_CX + hx * HEART_SCALE;
+          const ty = HEART_CY + hy * HEART_SCALE;
+          const rank = Math.min(i, NUM_BEAD_HEARTS - i);
+          let sideSign = 0;
+          if (i !== 0 && i !== NUM_BEAD_HEARTS / 2) sideSign = tx >= HEART_CX ? 1 : -1;
+          const flareX = sideSign * (162 + 78 * (rank / 22));
+          let ctrlX, ctrlY;
+          if (rank === 0) {
+            ctrlX = HEART_CX + 18;
+            ctrlY = 492;
+          } else if (rank === NUM_BEAD_HEARTS / 2) {
+            ctrlX = HEART_CX - 34;
+            ctrlY = 262;
+          } else {
+            ctrlX = lerp(ENV_CX, tx, 0.55) + flareX * 0.55;
+            ctrlY = lerp(ENV_OPEN_Y - 56, ty, 0.45) + 40;
+          }
+          return {
+            index: i,
+            rank,
+            tx,
+            ty,
+            launchTime: 4.82 + rank * 0.125,
+            flightDur: 1.22,
+            ctrlX,
+            ctrlY,
+            mouthJitX: randRange(-15, 15),
+            tiltSign: sideSign < 0 ? -1 : 1,
+            color: palette[i % palette.length],
+          };
+        });
+      }
+
+      function createBurstHearts() {
+        const palette = [
+          [[255, 52, 168], [255, 165, 224]],
+          [[255, 76, 206], [255, 188, 242]],
+          [[222, 74, 255], [248, 182, 255]],
+          [[255, 92, 192], [255, 202, 238]],
+          [[205, 56, 242], [240, 156, 255]],
+        ];
+        const arr = [];
+        for (let i = 0; i < NUM_BURST_HEARTS; i++) {
+          const early = i < 30;
+          const [color, rim] = palette[Math.floor(rand() * palette.length)];
+          arr.push({
+            launchTime: early ? randRange(4.8, 7.1) : randRange(7.2, 13.6),
+            lifetime: early ? randRange(3.6, 5.5) : randRange(4.0, 5.9),
+            startJitX: randRange(-18, 18),
+            vx: early ? randRange(-155, 155) : randRange(-125, 125),
+            vy: early ? -randRange(148, 255) : -randRange(118, 205),
+            swayAmp: randRange(12, 28),
+            swayFreq: randRange(1.8, 3.6),
+            swayPhase: randRange(0, Math.PI * 2),
+            rotBase: randRange(-0.22, 0.22),
+            rotAmp: randRange(0.14, 0.34),
+            rotFreq: randRange(2.0, 3.8),
+            radius: randRange(7.5, 14.0),
+            color,
+            rim,
+            twinklePhase: randRange(0, Math.PI * 2),
+          });
+        }
+        return arr;
+      }
+
+      function createAmbientSparkles() {
+        const palette = [
+          [210, 56, 185],
+          [240, 82, 228],
+          [190, 48, 220],
+          [255, 108, 202],
+        ];
+        return Array.from({ length: NUM_AMBIENT_SPARKLES }, () => ({
+          x: randRange(16, WIDTH - 16),
+          y: randRange(0, HEIGHT),
+          vy: randRange(10, 26),
+          swayAmp: randRange(4, 14),
+          swayFreq: randRange(0.4, 1.1),
+          phase: randRange(0, Math.PI * 2),
+          size: randRange(2.0, 4.2),
+          brightness: randRange(0.32, 0.72),
+          color: palette[Math.floor(rand() * palette.length)],
+        }));
+      }
+
+      function createFrameSparkles() {
+        return Array.from({ length: NUM_FRAME_SPARKLES }, () => {
+          const [hx, hy] = heartPoint(randRange(0, Math.PI * 2));
+          const rad = randRange(1.10, 1.32);
+          return {
+            x: HEART_CX + hx * HEART_SCALE * rad,
+            y: HEART_CY + hy * HEART_SCALE * rad,
+            swayAmp: randRange(3, 8),
+            swayFreq: randRange(1.2, 2.4),
+            phase: randRange(0, Math.PI * 2),
+            size: randRange(4, 7),
+            brightness: randRange(0.6, 1.0),
+          };
+        });
+      }
+
+      const letters = createLetters();
+      const beads = createBeads();
+      const burstHearts = createBurstHearts();
+      const ambientSparkles = createAmbientSparkles();
+      const frameSparkles = createFrameSparkles();
+
+      // ---------------------------------------------------------------------
+      // Envelope Kinematics & Rendering
+      // ---------------------------------------------------------------------
+      function envelopeState(t) {
+        let cx = ENV_CX;
+        let cy = ENV_HERO_Y;
+        let sx = 1;
+        let sy = 1;
+        let tilt = 0;
+        let flapAngle = 0;
+        let sealAlpha = 1;
+
+        if (t < PHASE1_END) {
+          const decay = Math.exp(-1.9 * t);
+          const sc = Math.cos(4.65 * t);
+          const ss = Math.sin(4.65 * t);
+          cy = ENV_HERO_Y + (ENV_START_Y - ENV_HERO_Y) * decay * sc;
+
+          const bobBlend = smoothstep((t - 1.1) / 1.4);
+          cy += 7 * bobBlend * Math.sin(2.15 * t);
+
+          const squash = clamp(decay * (1.9 * sc + 4.65 * ss) * 0.022, -0.06, 0.06);
+          sx = 1 + squash;
+          sy = 1 - squash;
+
+          const arrivalTilt = -12 * Math.exp(-1.85 * t) * Math.cos(3.75 * t + 0.35);
+          const floatTilt = 2.9 * bobBlend * Math.sin(1.85 * t - 0.4);
+          tilt = ((arrivalTilt + floatTilt) * Math.PI) / 180;
+        } else if (t < PHASE2_END) {
+          const u = (t - PHASE1_END) / (PHASE2_END - PHASE1_END);
+          flapAngle = easeOutElasticFlap(u) * Math.PI;
+
+          const shiftU = easeInOutCubic((u - 0.08) / 0.92);
+          const startY = ENV_HERO_Y + 7 * Math.sin(2.15 * PHASE1_END);
+          cy = lerp(startY, ENV_OPEN_Y, shiftU);
+          const scale = lerp(1, ENV_OPEN_SCALE, shiftU);
+          sx = scale;
+          sy = scale;
+
+          const startTilt = (2.9 * Math.sin(1.85 * PHASE1_END - 0.4) * Math.PI) / 180;
+          tilt = lerp(startTilt, 0, shiftU);
+          sealAlpha = clamp(1 - smoothstep((flapAngle - 0.14 * Math.PI) / (0.34 * Math.PI)));
+        } else {
+          flapAngle = Math.PI;
+          sealAlpha = 0;
+          const bt = t - PHASE2_END;
+          cy = ENV_OPEN_Y + 3.2 * Math.sin(1.65 * bt);
+          sx = ENV_OPEN_SCALE;
+          sy = ENV_OPEN_SCALE;
+          tilt = (1.15 * Math.sin(1.15 * bt) * Math.PI) / 180;
+        }
+
+        return { cx, cy, sx, sy, tilt, flapAngle, sealAlpha };
+      }
+
+      function envToWorld(lx, ly, st) {
+        const px = lx * st.sx;
+        const py = ly * st.sy;
+        const c = Math.cos(st.tilt);
+        const s = Math.sin(st.tilt);
+        return [st.cx + px * c - py * s, st.cy + px * s + py * c];
+      }
+
+      function traceLocalPoly(ctx, pts, st) {
+        ctx.beginPath();
+        for (let i = 0; i < pts.length; i++) {
+          const [x, y] = envToWorld(pts[i][0], pts[i][1], st);
+          if (i === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }
+        ctx.closePath();
+      }
+
+      function drawAmbientSparkles(ctx, t) {
+        for (const sp of ambientSparkles) {
+          let y = (sp.y - t * sp.vy) % HEIGHT;
+          if (y < 0) y += HEIGHT;
+          const x = sp.x + sp.swayAmp * Math.sin(t * sp.swayFreq + sp.phase);
+          const tw = 0.35 + 0.65 * (0.5 + 0.5 * Math.sin(t * 2.8 + sp.phase * 2));
+          ctx.fillStyle = rgbStr(sp.color[0], sp.color[1], sp.color[2], sp.brightness * tw);
+          ctx.beginPath();
+          ctx.arc(x, y, sp.size, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+
+      function drawEnvelopeShadow(ctx, st, t) {
+        const sy = st.cy + ENV_H * 0.5 * st.sy + 24 * st.sy;
+        if (sy > HEIGHT + 40) return;
+        const pulse = 0.85 + 0.15 * Math.sin(t * 2.4);
+        ctx.save();
+        ctx.fillStyle = "rgba(185, 28, 160, 0.34)";
+        ctx.beginPath();
+        ctx.ellipse(st.cx, sy, ENV_W * 0.44 * st.sx * pulse, 13 * st.sy, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+
+      function drawEnvelopeBack(ctx, st) {
+        const hw = ENV_W * 0.5;
+        const hh = ENV_H * 0.5;
+        traceLocalPoly(ctx, [[-hw, -hh], [hw, -hh], [hw, hh], [-hw, hh]], st);
+        ctx.fillStyle = "#2b0536";
+        ctx.fill();
+
+        traceLocalPoly(ctx, [[-hw * 0.92, -hh], [hw * 0.92, -hh], [0, -hh + ENV_H * 0.30]], st);
+        ctx.fillStyle = "#410852";
+        ctx.fill();
+      }
+
+      function drawEnvelopeFront(ctx, st) {
+        const hw = ENV_W * 0.5;
+        const hh = ENV_H * 0.5;
+        const seamY = ENV_H * 0.03;
+        const tipY = -ENV_H * 0.04;
+        const edgeW = Math.max(2, 3.2 * st.sx);
+
+        // Side folds (deep royal purple so hot-pink accents pop)
+        traceLocalPoly(ctx, [[-hw, -hh], [-hw, hh], [0, seamY]], st);
+        ctx.fillStyle = "#6e1586";
+        ctx.fill();
+        ctx.lineWidth = edgeW;
+        ctx.strokeStyle = "#e854e8";
+        ctx.stroke();
+
+        traceLocalPoly(ctx, [[hw, -hh], [hw, hh], [0, seamY]], st);
+        ctx.fillStyle = "#59106e";
+        ctx.fill();
+        ctx.strokeStyle = "#d946dc";
+        ctx.stroke();
+
+        // Bottom fold (rich vibrant purple-magenta)
+        traceLocalPoly(ctx, [[-hw, hh], [hw, hh], [0, tipY]], st);
+        ctx.fillStyle = "#921ea2";
+        ctx.fill();
+        ctx.strokeStyle = "#ff78f4";
+        ctx.stroke();
+
+        // Glowing outer border
+        traceLocalPoly(ctx, [[-hw, -hh], [hw, -hh], [hw, hh], [-hw, hh]], st);
+        ctx.lineWidth = Math.max(2.2, 3.8 * st.sx);
+        ctx.strokeStyle = "#ff8af8";
+        ctx.stroke();
+      }
+
+      function drawEnvelopeFlap(ctx, st, t, drawBackSide) {
+        const isBack = st.flapAngle >= Math.PI * 0.5;
+        if (isBack !== drawBackSide) return;
+
+        const hw = ENV_W * 0.5;
+        const hh = ENV_H * 0.5;
+        const flapLen = ENV_H * 0.59;
+        const ca = Math.cos(st.flapAngle);
+        const sa = Math.sin(st.flapAngle);
+        const persp = 540 / Math.max(180, 540 - flapLen * sa * 0.55);
+        const tipY = -hh + flapLen * ca * persp;
+        const expand = 1 + 0.03 * Math.max(0, sa);
+
+        traceLocalPoly(ctx, [[-hw * expand, -hh], [hw * expand, -hh], [0, tipY]], st);
+        if (isBack) {
+          ctx.fillStyle = "#581068";
+          ctx.strokeStyle = "#ec5be8";
+        } else {
+          ctx.fillStyle = "#77188f";
+          ctx.strokeStyle = "#ff8ef7";
+        }
+        ctx.fill();
+        ctx.lineWidth = Math.max(2, 3.6 * st.sx);
+        ctx.stroke();
+
+        // Prominent glowing wax heart seal on closed flap
+        if (!isBack && st.sealAlpha > 0.02) {
+          const sealLy = -hh + (tipY + hh) * 0.88;
+          const [wx, wy] = envToWorld(0, sealLy, st);
+          const beat = heartbeatPulse(t, 1.35);
+          const sealR = (31 + 5.5 * beat) * st.sx * (0.45 + 0.55 * Math.max(0, ca));
+
+          ctx.save();
+          // Soft dark backing ring makes the glowing hot-pink seal pop crisply
+          ctx.fillStyle = rgbStr(42, 4, 52, 0.86 * st.sealAlpha);
+          ctx.beginPath();
+          ctx.arc(wx, wy, sealR * 1.15, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.lineWidth = Math.max(2, 3.2 * st.sx);
+          ctx.strokeStyle = rgbStr(255, 92, 210, (0.72 + 0.28 * beat) * st.sealAlpha);
+          ctx.stroke();
+
+          const hCol = lerpRgb([255, 46, 168], [255, 164, 232], beat * 0.72);
+          drawHeart(
+            ctx,
+            wx,
+            wy,
+            sealR * 0.84,
+            st.tilt,
+            rgbStr(hCol[0], hCol[1], hCol[2], st.sealAlpha),
+            rgbStr(255, 224, 250, (0.78 + 0.22 * beat) * st.sealAlpha),
+            Math.max(1.5, 2.5 * st.sx)
+          );
+          ctx.restore();
+        }
+      }
+
+      // ---------------------------------------------------------------------
+      // Wave Pulse, Heart Ribbon, Beads, Burst Hearts & Letters
+      // ---------------------------------------------------------------------
+      const wavePhaseNorm = (t) => (((t - 4.9) * (19.5 / NUM_BEAD_HEARTS)) % 1 + 1) % 1;
+
+      function heartWavePulse(posU, t) {
+        const w1u = wavePhaseNorm(t);
+        const w2u = (w1u + 0.5) % 1;
+        const sigma = 3.2 / NUM_BEAD_HEARTS;
+        let d1 = Math.abs(posU - w1u);
+        d1 = Math.min(d1, 1 - d1);
+        let d2 = Math.abs(posU - w2u);
+        d2 = Math.min(d2, 1 - d2);
+        return clamp(
+          Math.exp(-0.5 * Math.pow(d1 / sigma, 2)) +
+          0.48 * Math.exp(-0.5 * Math.pow(d2 / sigma, 2))
+        );
+      }
+
+      function drawHeartRibbon(ctx, t) {
+        if (t < 6.0) return;
+        const reveal = smoothstep((t - 6.0) / 2.8);
+        if (reveal <= 0.01) return;
+
+        const n = ribbonPts.length;
+        const swell = 1 + 0.024 * heartbeatPulse(t, 1.55);
+        ctx.lineCap = "round";
+
+        for (let i = 0; i < n; i++) {
+          const symFrac = Math.min(i, n - i) / (n * 0.5);
+          const vis = smoothstep((reveal * 1.18 - symFrac) / 0.22);
+          if (vis <= 0.02) continue;
+
+          const pA = ribbonPts[i];
+          const pB = ribbonPts[(i + 1) % n];
+          const pulse = heartWavePulse(i / n, t);
+          const col = lerpRgb([135, 18, 158], [255, 92, 224], pulse);
+
+          ctx.strokeStyle = rgbStr(col[0], col[1], col[2], vis * (0.52 + 0.42 * pulse));
+          ctx.lineWidth = pulse < 0.4 ? 1.8 : 2.8;
+          ctx.beginPath();
+          ctx.moveTo(HEART_CX + (pA[0] - HEART_CX) * swell, HEART_CY + (pA[1] - HEART_CY) * swell);
+          ctx.lineTo(HEART_CX + (pB[0] - HEART_CX) * swell, HEART_CY + (pB[1] - HEART_CY) * swell);
+          ctx.stroke();
+        }
+      }
+
+      function drawBeadHearts(ctx, t, mouthCx, mouthY, emergingPass) {
+        if (t < PHASE4_START) return;
+        const swell = 1 + 0.024 * heartbeatPulse(t, 1.55);
+
+        for (const bead of beads) {
+          const age = t - bead.launchTime;
+          if (age < 0) continue;
+          const u = age / bead.flightDur;
+
+          let px, py, radius, angle, alpha, col, rim;
+          if (u < 1) {
+            const s = easeOutCubic(u);
+            const p0x = mouthCx + bead.mouthJitX;
+            const p0y = mouthY + 18;
+            const p2x = HEART_CX + (bead.tx - HEART_CX) * swell;
+            const p2y = HEART_CY + (bead.ty - HEART_CY) * swell;
+            [px, py] = quadBezier(p0x, p0y, bead.ctrlX, bead.ctrlY, p2x, p2y, s);
+
+            const isEmerging = py > mouthY - 8 && u < 0.35;
+            if (isEmerging !== emergingPass) continue;
+
+            alpha = smoothstep(u / 0.12);
+            radius = lerp(4.6, 9.5, easeOutBack(u, 1.0));
+            angle = bead.tiltSign * 0.34 * Math.sin(u * Math.PI);
+            col = lerpRgb(bead.color, [255, 138, 232], 0.25 * (1 - s));
+            rim = [255, 198, 245];
+
+            if (!isEmerging) {
+              const tu = Math.max(0, u - 0.055);
+              const [tx, ty] = quadBezier(p0x, p0y, bead.ctrlX, bead.ctrlY, p2x, p2y, easeOutCubic(tu));
+              if (ty < mouthY - 4) {
+                ctx.fillStyle = rgbStr(bead.color[0], bead.color[1], bead.color[2], 0.72);
+                ctx.beginPath();
+                ctx.arc(tx, ty, 2.3, 0, Math.PI * 2);
+                ctx.fill();
+              }
+            }
+          } else {
+            if (emergingPass) continue;
+            const post = age - bead.flightDur;
+            const pulse = heartWavePulse(bead.index / NUM_BEAD_HEARTS, t) * smoothstep(post / 0.35);
+            const pop = 1 + 0.18 * Math.sin(post * 13) * Math.exp(-7 * post);
+
+            px = HEART_CX + (bead.tx - HEART_CX) * swell;
+            py = HEART_CY + (bead.ty - HEART_CY) * swell;
+            radius = (9.4 + 4.4 * pulse) * pop;
+            angle = 0.06 * Math.sin(t * 2.2 + bead.index * 0.35);
+            alpha = 1;
+            col = lerpRgb(bead.color, [255, 178, 244], pulse * 0.85);
+            rim = lerpRgb([255, 108, 232], [255, 238, 255], pulse);
+          }
+
+          drawHeart(
+            ctx,
+            px,
+            py,
+            radius,
+            angle,
+            rgbStr(col[0], col[1], col[2], alpha),
+            rgbStr(rim[0], rim[1], rim[2], alpha * 0.9),
+            1.4
+          );
+        }
+      }
+
+      function drawBurstHearts(ctx, t, mouthCx, mouthY, emergingPass) {
+        if (t < PHASE4_START) return;
+        for (const h of burstHearts) {
+          const age = t - h.launchTime;
+          if (age < 0 || age > h.lifetime) continue;
+          const u = age / h.lifetime;
+
+          const dragX = (1 - Math.exp(-1.22 * age)) / 1.22;
+          const dragY = (1 - Math.exp(-0.50 * age)) / 0.50;
+          const x =
+            mouthCx +
+            h.startJitX +
+            h.vx * dragX +
+            h.swayAmp * Math.sin(h.swayFreq * age + h.swayPhase) * smoothstep(u * 3);
+          const y = mouthY + 14 + h.vy * dragY;
+          const isEmerging = y > mouthY - 6 && u < 0.30;
+          if (isEmerging !== emergingPass || y < -24) continue;
+
+          const fadeIn = smoothstep(u / 0.10);
+          const fadeOut = Math.pow(1 - smoothstep((u - 0.42) / 0.58), 1.25);
+          const twinkle = 0.80 + 0.20 * Math.sin(t * 7.2 + h.twinklePhase);
+          const alpha = fadeIn * fadeOut * twinkle;
+          const scale = lerp(0.34, 1.08, easeOutCubic(Math.min(1, u * 4.5))) * (1 - 0.16 * u);
+          const angle = h.rotBase + h.rotAmp * Math.sin(h.rotFreq * age + h.swayPhase);
+
+          drawHeart(
+            ctx,
+            x,
+            y,
+            h.radius * scale,
+            angle,
+            rgbStr(h.color[0], h.color[1], h.color[2], alpha),
+            rgbStr(h.rim[0], h.rim[1], h.rim[2], alpha * 0.9),
+            1.4
+          );
+        }
+      }
+
+      function drawLetters(ctx, t, mouthCx, mouthY, emergingPass) {
+        if (t < PHASE3_START) return;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.font = LETTER_FONT;
+
+        for (const ent of letters) {
+          const age = t - ent.launchTime;
+          if (age < 0) continue;
+          const u = age / ent.flightDur;
+          const p0x = mouthCx + ent.mouthJitX;
+          const p0y = mouthY + 20;
+
+          let bx, by, scale, angle, alpha, bodyCol, coreCol;
+          if (u < 1) {
+            const s = easeOutCubic(u);
+            [bx, by] = quadBezier(p0x, p0y, ent.ctrlX, ent.ctrlY, ent.tx, ent.ty, s);
+            const isEmerging = by > mouthY - 10 && u < 0.35;
+            if (isEmerging !== emergingPass) continue;
+
+            const wobEnv = Math.sin(u * Math.PI);
+            bx += ent.wobAmpX * wobEnv * Math.sin(u * Math.PI * ent.wobFreq);
+            angle = ent.wobAmpRot * wobEnv * Math.sin(u * Math.PI * ent.wobFreq * 0.85);
+            scale = lerp(0.28, 1.0, easeOutBack(u, 1.08));
+            alpha = smoothstep(u / 0.10);
+            bodyCol = lerpRgb([255, 28, 172], [255, 48, 194], s);
+            coreCol = [255, 108, 218];
+
+            if (!isEmerging) {
+              for (let k = 1; k <= 4; k++) {
+                const tu = Math.max(0, u - k * 0.042);
+                const [tx, ty] = quadBezier(p0x, p0y, ent.ctrlX, ent.ctrlY, ent.tx, ent.ty, easeOutCubic(tu));
+                if (ty < mouthY - 4) {
+                  ctx.fillStyle = rgbStr(255, 74, 212, (1 - k * 0.22) * 0.85);
+                  ctx.beginPath();
+                  ctx.arc(tx, ty, Math.max(1.5, 5 - k), 0, Math.PI * 2);
+                  ctx.fill();
+                }
+              }
+            }
+          } else {
+            if (emergingPass) continue;
+            const post = age - ent.flightDur;
+            const settle = Math.exp(-6.5 * post);
+            const pop = 1 + 0.13 * Math.sin(post * 12.5) * settle;
+            angle = 0.13 * Math.sin(post * 11) * settle;
+
+            const wave = 0.5 + 0.5 * Math.sin((2 * Math.PI * (t - 7.7)) / 1.9 - ent.index * 0.26);
+            const hb = heartbeatPulse(t, 1.55);
+            scale = pop * (1 + 0.038 * wave + 0.032 * hb);
+            bx = ent.tx;
+            by = ent.ty - 2.2 * Math.sin(1.9 * t + ent.index * 0.45);
+            alpha = 1;
+
+            const mix = clamp(0.45 * wave + 0.55 * hb);
+            bodyCol = lerpRgb([255, 32, 176], [255, 76, 208], mix * 0.72);
+            coreCol = lerpRgb([255, 96, 210], [255, 176, 238], mix * 0.78);
+          }
+
+          ctx.save();
+          ctx.translate(bx, by);
+          if (angle !== 0) ctx.rotate(angle);
+          ctx.scale(scale, scale);
+          ctx.lineWidth = 3.6;
+          ctx.strokeStyle = rgbStr(bodyCol[0], bodyCol[1], bodyCol[2], alpha);
+          ctx.strokeText(ent.ch, 0, 0);
+          ctx.fillStyle = rgbStr(coreCol[0], coreCol[1], coreCol[2], alpha);
+          ctx.fillText(ent.ch, 0, 0);
+          ctx.restore();
+        }
+      }
+
+      function drawFrameSparkles(ctx, t) {
+        if (t < 8.0) return;
+        const vis = smoothstep((t - 8.0) / 1.4);
+        ctx.lineCap = "round";
+        for (const sp of frameSparkles) {
+          const tw = Math.pow(Math.max(0, Math.sin(t * 3.2 + sp.phase * 2.5)), 2);
+          const alpha = vis * sp.brightness * tw;
+          if (alpha < 0.08) continue;
+          const x = sp.x + sp.swayAmp * Math.cos(t * sp.swayFreq + sp.phase);
+          const y = sp.y + sp.swayAmp * Math.sin(t * sp.swayFreq + sp.phase);
+          const arm = sp.size * (0.7 + 0.85 * tw);
+          ctx.strokeStyle = rgbStr(255, 128, 242, alpha);
+          ctx.lineWidth = 1.8;
+          ctx.beginPath();
+          ctx.moveTo(x - arm, y);
+          ctx.lineTo(x + arm, y);
+          ctx.moveTo(x, y - arm);
+          ctx.lineTo(x, y + arm);
+          ctx.stroke();
+        }
+      }
+
+      // ---------------------------------------------------------------------
+      // Fast ASCII Masking + Neon Bloom Compositing
+      // ---------------------------------------------------------------------
+      function applyAsciiNeon(fade) {
+        viewCtx.fillStyle = "#000000";
+        viewCtx.fillRect(0, 0, WIDTH, HEIGHT);
+        if (fade <= 0.002) return;
+
+        // Downsample rendered scene into 120 x 90 cells
+        sampleCtx.clearRect(0, 0, COLS, ROWS);
+        sampleCtx.drawImage(sceneCanvas, 0, 0, COLS, ROWS);
+        const cells = sampleCtx.getImageData(0, 0, COLS, ROWS).data;
+
+        asciiData32.fill(0);
+        const maxIdx = ASCII_CHARS.length - 1;
+
+        for (let row = 0; row < ROWS; row++) {
+          const rowBaseY = row * CELL_H;
+          const cellRowOff = row * COLS;
+          for (let col = 0; col < COLS; col++) {
+            const ci = (cellRowOff + col) * 4;
+            const r = cells[ci];
+            const g = cells[ci + 1];
+            const b = cells[ci + 2];
+
+            // Fast luminance skip keeps ~80% empty black cells near-zero cost
+            const maxCh = r > g ? (r > b ? r : b) : (g > b ? g : b);
+            if (maxCh < 9) continue;
+
+            const lum = (maxCh * 0.72 + (r + g + b) * 0.09333) / 255;
+            if (lum < 0.036) continue;
+
+            const glyphIdx = Math.min(maxIdx, Math.max(0, (lum * maxIdx + 0.25) | 0));
+            const mask = glyphBank[glyphIdx];
+
+            // Vivid neon boost per cell compensating for inter-stroke black space
+            const boost = 1.28;
+            const rr = r * boost;
+            const gg = g * boost;
+            const bb = b * boost;
+            const baseX = col * CELL_W;
+
+            let mi = 0;
+            for (let gy = 0; gy < CELL_H; gy++) {
+              let pOff = ((rowBaseY + gy) * WIDTH + baseX) * 4;
+              for (let gx = 0; gx < CELL_W; gx++, mi++, pOff += 4) {
+                const mv = mask[mi];
+                if (mv <= 0.02) continue;
+                const pr = rr * mv;
+                const pg = gg * mv;
+                const pb = bb * mv;
+                asciiData[pOff] = pr > 255 ? 255 : pr;
+                asciiData[pOff + 1] = pg > 255 ? 255 : pg;
+                asciiData[pOff + 2] = pb > 255 ? 255 : pb;
+                asciiData[pOff + 3] = 255;
+              }
+            }
+          }
+        }
+
+        asciiCtx.putImageData(asciiImg, 0, 0);
+
+        // Multi-scale fast neon glow pyramid
+        bloomTightCtx.clearRect(0, 0, 360, 360);
+        bloomTightCtx.drawImage(asciiCanvas, 0, 0, 360, 360);
+
+        bloomMidCtx.clearRect(0, 0, 180, 180);
+        bloomMidCtx.drawImage(bloomTight, 0, 0, 180, 180);
+
+        bloomWideCtx.clearRect(0, 0, 90, 90);
+        bloomWideCtx.drawImage(bloomMid, 0, 0, 90, 90);
+
+        // Composite onto main 720x720 canvas with additive neon bloom
+        viewCtx.save();
+        viewCtx.globalAlpha = fade * 0.14;
+        viewCtx.drawImage(sceneCanvas, 0, 0);
+
+        viewCtx.globalCompositeOperation = "lighter";
+        viewCtx.globalAlpha = fade * 0.96;
+        viewCtx.drawImage(asciiCanvas, 0, 0);
+
+        viewCtx.globalAlpha = fade * 0.42;
+        viewCtx.drawImage(bloomTight, 0, 0, WIDTH, HEIGHT);
+
+        viewCtx.globalAlpha = fade * 0.48;
+        viewCtx.drawImage(bloomMid, 0, 0, WIDTH, HEIGHT);
+
+        viewCtx.globalAlpha = fade * 0.34;
+        viewCtx.drawImage(bloomWide, 0, 0, WIDTH, HEIGHT);
+
+        viewCtx.globalCompositeOperation = "source-over";
+        viewCtx.globalAlpha = 1;
+        viewCtx.drawImage(overlayCanvas, 0, 0);
+        viewCtx.restore();
+      }
+
+      // ---------------------------------------------------------------------
+      // Main Render & 60 FPS Loop
+      // ---------------------------------------------------------------------
+      function renderAt(tRaw) {
+        const t = ((tRaw % LOOP_DURATION) + LOOP_DURATION) % LOOP_DURATION;
+        const fade = t >= PHASE5_START ? 1 - smoothstep((t - PHASE5_START) / (LOOP_DURATION - PHASE5_START)) : 1;
+
+        sceneCtx.clearRect(0, 0, WIDTH, HEIGHT);
+        drawAmbientSparkles(sceneCtx, t);
+
+        const st = envelopeState(t);
+        const [mouthCx, mouthY] = envToWorld(0, -ENV_H * 0.5, st);
+
+        drawEnvelopeShadow(sceneCtx, st, t);
+        drawEnvelopeFlap(sceneCtx, st, t, true);
+        drawEnvelopeBack(sceneCtx, st);
+
+        // Pass 1: Objects still emerging behind the front envelope pocket
+        drawBurstHearts(sceneCtx, t, mouthCx, mouthY, true);
+        drawBeadHearts(sceneCtx, t, mouthCx, mouthY, true);
+        drawLetters(sceneCtx, t, mouthCx, mouthY, true);
+
+        drawEnvelopeFront(sceneCtx, st);
+        drawEnvelopeFlap(sceneCtx, st, t, false);
+
+        drawHeartRibbon(sceneCtx, t);
+        drawFrameSparkles(sceneCtx, t);
+
+        // Pass 2: Free-flying & settled objects in front
+        drawBurstHearts(sceneCtx, t, mouthCx, mouthY, false);
+        drawBeadHearts(sceneCtx, t, mouthCx, mouthY, false);
+        drawLetters(sceneCtx, t, mouthCx, mouthY, false);
+
+        applyAsciiNeon(fade);
+      }
+
+      // Optional URL query ?t=10.2 for inspecting specific moments
+      const params = new URLSearchParams(window.location.search);
+      const forcedT = params.has("t") ? parseFloat(params.get("t")) : NaN;
+
+      let paused = !Number.isNaN(forcedT);
+      let animTime = paused ? forcedT : 0;
+      let lastNow = performance.now();
+
+      const pauseBtn = document.getElementById("pauseBtn");
+      const replayBtn = document.getElementById("replayBtn");
+
+      function updatePauseLabel() {
+        pauseBtn.textContent = paused ? "Play" : "Pause";
+      }
+
+      function togglePause() {
+        paused = !paused;
+        lastNow = performance.now();
+        updatePauseLabel();
+      }
+
+      function replay() {
+        animTime = 0;
+        paused = false;
+        lastNow = performance.now();
+        updatePauseLabel();
+      }
+
+      pauseBtn.addEventListener("click", togglePause);
+      replayBtn.addEventListener("click", replay);
+      viewCanvas.addEventListener("click", replay);
+
+      window.addEventListener("keydown", (e) => {
+        if (e.key === " ") {
+          e.preventDefault();
+          togglePause();
+        } else if (e.key === "r" || e.key === "R") {
+          replay();
+        }
+      });
+
+      updatePauseLabel();
+      renderAt(animTime);
+
+      function tick(now) {
+        if (!paused) {
+          const dt = Math.min(0.1, (now - lastNow) * 0.001);
+          animTime = (animTime + dt) % LOOP_DURATION;
+          renderAt(animTime);
+        }
+        lastNow = now;
+        requestAnimationFrame(tick);
+      }
+      requestAnimationFrame(tick);
+    })();
+  </script>
+</body>
+</html>
